@@ -112,7 +112,7 @@ security:cargo-audit:
   interruptible: true
   stage: security
   image: rust:1.100-bookworm
-  tags: [company, linux, x86]
+  tags: [company, linux, amd64]
   variables:
     CARGO_HOME: "$CI_PROJECT_DIR/.cargo-audit"
   before_script:
