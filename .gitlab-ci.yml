@@ -200,20 +200,44 @@ benchmark:
   allow_failure: true
 
 # -----------------------------------------------------------------------------
-# GitLab Pages (documentation hosting)
+# Cloudflare Pages (documentation hosting)
 # -----------------------------------------------------------------------------
 
-pages:
-  interruptible: false
+cloudflare-pages-deploy:
   stage: docs
-  image: rust:latest
+  image: node:26
+  interruptible: false
+  tags: [company, linux, amd64]
   needs:
     - job: rust-doc
       artifacts: true
-  script:
-    - test -f public/geode_client/index.html
-  artifacts:
-    paths:
-      - public
+  id_tokens:
+    VAULT_ID_TOKEN:
+      aud: https://bao.devnw.com
+  variables:
+    VAULT_ADDR: https://bao.devnw.com
+    VAULT_AUTH_PATH: gitlab-devnw-jwt
+    VAULT_AUTH_ROLE: ci-geode-client-rust
+    VAULT_MOUNT: devnw
+    VAULT_SECRET_PATH: ci/geode/geode-client-rust/cloudflare
   rules:
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+  script:
+    - |
+      set -eu
+      set +x
+      json_field() { node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const v=process.argv[1].split(".").reduce((o,k)=>o&&o[k],JSON.parse(s));if(v==null){process.exit(1)}process.stdout.write(String(v))})' "$1"; }
+      # rust-doc publishes target/doc as public/ (publish_pages: true); add a root redirect.
+      test -f public/geode_client/index.html
+      [ -f public/index.html ] || printf '<meta http-equiv="refresh" content="0; url=geode_client/index.html">\n' > public/index.html
+      printf '{"role":"%s","jwt":"%s"}' "$VAULT_AUTH_ROLE" "$VAULT_ID_TOKEN" |
+        curl -fsS --request POST --data @- "$VAULT_ADDR/v1/auth/${VAULT_AUTH_PATH}/login" > vault-login.json
+      VAULT_TOKEN=$(json_field auth.client_token < vault-login.json)
+      rm -f vault-login.json
+      printf 'header = "X-Vault-Token: %s"\n' "$VAULT_TOKEN" |
+        curl -fsS -K - "$VAULT_ADDR/v1/${VAULT_MOUNT}/data/${VAULT_SECRET_PATH}" > vault-secret.json
+      CLOUDFLARE_API_TOKEN=$(json_field data.data.api_token < vault-secret.json)
+      CLOUDFLARE_ACCOUNT_ID=$(json_field data.data.account_id < vault-secret.json)
+      rm -f vault-secret.json
+      export CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID
+      npx wrangler pages deploy public --project-name=geode-client-rust --branch="$CI_DEFAULT_BRANCH" --commit-dirty=true
